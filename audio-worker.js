@@ -16,7 +16,7 @@ const playArgs = [
 ];
 
 const FLUSH_INTERVAL_MS = 500; // This makes it flush the buffer in real-time, not audio received
-const FLUSH_MIN_BYTES = 8192; // flush sooner if we have enough queued
+const FLUSH_MIN_BYTES = 4096    ; // flush sooner if we have enough queued
 
 function flushBuffer(force = false) {
     if (!playProcess || !playProcess.stdin.writable || buffer.length === 0) return;

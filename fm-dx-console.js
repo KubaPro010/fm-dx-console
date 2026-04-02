@@ -138,7 +138,7 @@ function convertToFrequency(num) {
       isNaN(Number(num.toString().replace(',', '.')))
     ) return null;
     num = parseFloat(num.toString().replace(',', '.'));
-    if (num < 28) {
+    if (num > 28) {
         // FM Only
         while (num > 108) num /= 10; // This converts something like "1064" into "106.4". Saves the dot
         return Math.round(num * 100) / 100; // TEF doesn't have frequency precision for FM (it has khz precision for AM, tens of khz for FM)
@@ -711,7 +711,6 @@ function updateRdsBox(data) {
             `${prefix('Country:')}`,
             `${prefix('Flags:')}{white-fg}TP{/white-fg} {white-fg}TA{/white-fg} {white-fg}M{/white-fg}{white-fg}S{/white-fg}`,
             `${prefix('PTY:')}`,
-            `${prefix('DI:')}`,
             `${prefix('AF:')}`
         ];
         rdsBox.setContent(placeholders.join('\n'));

@@ -708,11 +708,9 @@ function updateRdsBox(data) {
         const placeholders = [
             `${prefix('PS:')}`,
             `${prefix('PI:')}`,
-            `${prefix('ECC:')}`,
             `${prefix('Country:')}`,
             `${prefix('Flags:')}{white-fg}TP{/white-fg} {white-fg}TA{/white-fg} {white-fg}M{/white-fg}{white-fg}S{/white-fg}`,
             `${prefix('PTY:')}`,
-            `${prefix('PTY txt:')}`,
             `${prefix('DI:')}`,
             `${prefix('AF:')}`
         ];

@@ -1,14 +1,8 @@
-// (c) Bkram 2024
-// Antenna management helper functions
-
 let antNames = [];
 
 function setAntNames(names) {
-    if (Array.isArray(names)) {
-        antNames = names.slice();
-    } else {
-        antNames = [];
-    }
+    if (Array.isArray(names)) antNames = names.slice();
+    else antNames = [];
 }
 
 function getAntNames() {

@@ -247,9 +247,8 @@ function createRdsDecoder() {
         
         const piHex = g1.toString(16).toUpperCase().padStart(4, '0');
         
-        if (piHex === state.piCandidate) {
-            state.piCounter++;
-        } else {
+        if (piHex === state.piCandidate) state.piCounter++;
+        else {
             state.piCandidate = piHex;
             state.piCounter = 1;
         }

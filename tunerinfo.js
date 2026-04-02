@@ -1,19 +1,6 @@
-// (c) Bkram 2024
-// Console client for https://github.com/NoobishSVK/fm-dx-webserver
-
 const cheerio = require('cheerio');
 const axios = require('axios');
 
-/**
- * Fetch tuner information from the provided URL. It first tries the
- * `/static_data` endpoint which exposes the server description in JSON.
- * The JSON is used mainly to determine the active antenna index, while
- * antenna names are scraped from the HTML page.
- *
- * @param {string} url - The URL of the web server.
- * @returns {Object} An object containing tuner name, description,
- * antenna names and the currently active antenna index when available.
- */
 async function getTunerInfo(url) {
     let baseUrl;
     try {
@@ -97,12 +84,6 @@ async function getTunerInfo(url) {
     return { tunerName, tunerDesc, antNames, activeAnt };
 }
 
-/**
- * Fetch ping time from the provided URL.
- * @param {string} url - The URL of the web server.
- * @returns {number} The ping time in milliseconds.
- * @throws {Error} If fetching ping time fails.
- */
 async function getPingTime(url) {
     let pingUrl;
     try {

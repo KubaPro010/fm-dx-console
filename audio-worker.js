@@ -10,13 +10,12 @@ let flushTimer = null;
 let url = workerData ? workerData.url : null;
 let userAgent = workerData ? workerData.userAgent : null;
 
-// Looser buffering for smoother playback
 const playArgs = [
     '-i', '-', '-nodisp', '-acodec', 'mp3',
-    '-rtbufsize', '4096k', '-ar', '48000', '-vn', '-loglevel', 'warning'
+    '-rtbufsize', '512', '-ar', '48000', '-vn', '-loglevel', 'warning', "-fflags", "+nobuffer+flush_packets", "-flags", "low_delay"
 ];
 
-const FLUSH_INTERVAL_MS = 200;
+const FLUSH_INTERVAL_MS = 500; // This makes it flush the buffer in real-time, not audio received
 const FLUSH_MIN_BYTES = 8192; // flush sooner if we have enough queued
 
 function flushBuffer(force = false) {
@@ -32,8 +31,7 @@ function startPlayback() {
     if (!url) return;
 
     if (!ws || ws.readyState === WebSocket.CLOSED) {
-        const wsOptions = userAgent ? { headers: { 'User-Agent': `${userAgent} (audio)` } } : {};
-        ws = new WebSocket(url, wsOptions);
+        ws = new WebSocket(url, userAgent ? { headers: { 'User-Agent': `${userAgent} (audio)` } } : {});
 
         ws.on('open', () => {
             ws.send(JSON.stringify({ type: 'fallback', data: 'mp3' }));

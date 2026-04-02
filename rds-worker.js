@@ -1,4 +1,4 @@
-const { parentPort, workerData } = require('worker_threads');
+const { parentPort } = require('worker_threads');
 const { createRdsDecoder } = require('./rds-decoder');
 
 const decoder = createRdsDecoder();

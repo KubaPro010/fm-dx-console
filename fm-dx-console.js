@@ -1,21 +1,14 @@
 #!/usr/bin/env node
-//
-// (c) Bkram 2024
-// Console client for fm-dx-webserver
-
-// -----------------------------
-// Imports
-// -----------------------------
 const argv = require('minimist')(process.argv.slice(2), {
     string: ['url'],
-    boolean: ['debug', 'auto-play', 'help']
+    boolean: ['debug', 'help']
 });
 const blessed = require('blessed');
 const fs = require('fs');
 const path = require('path');
 const WebSocket = require('ws');
 const { getTunerInfo, getPingTime } = require('./tunerinfo');
-const { setAntNames, getAntNames, getAntLabel, cycleAntenna } = require('./antenna');
+const { setAntNames, getAntNames, getAntLabel } = require('./antenna');
 const { Worker } = require('worker_threads');
 
 // -----------------------------
@@ -30,12 +23,11 @@ const europe_programmes = [
     "Travel", "Leisure", "Jazz Music", "Country Music", "National Music",
     "Oldies Music", "Folk Music", "Documentary", "Alarm Test"
 ];
-const version = '1.53';
+const version = 'k1.53';
 const userAgent = `fm-dx-console/${version}`;
 
 // Terminal must be at least 80x24
 const MIN_COLS = 80;
-const MIN_ROWS = 24;
 
 function getMinCols() {
     const mode = getLayoutMode();
@@ -47,9 +39,6 @@ function getMinRows() {
     if (mode === 'compact') return 20;
     return 24;
 }
-
-// Throttle interval => 8 commands/sec
-const THROTTLE_MS = 125;
 
 // Debounce utility to prevent excessive re-renders during resize
 function debounce(func, wait) {
@@ -65,8 +54,8 @@ function debounce(func, wait) {
 }
 
 // Style objects
-const titleStyle = { fg: 'black', bg: 'green', bold: true };
-const boxStyle = { border: { fg: 'green', bg: 'blue' }, bg: 'blue' };
+const titleStyle = { fg: 'black', bg: 'white', bold: true };
+const boxStyle = { border: { fg: 'white', bg: 'black' }, bg: 'grey' };
 
 // -----------------------------
 // Global Variables
@@ -80,7 +69,6 @@ let websocketData;
 let websocketRds;
 let rdsBoxAdvanced = null;
 let argDebug = argv.debug;
-let argAutoPlay = argv['auto-play'];
 let argUrl;
 let pingTime = null;
 let lastRdsData = null;
@@ -108,16 +96,14 @@ function debugLog(...args) {
 // Argument Parsing
 // -----------------------------
 if (argv.help) {
-    console.log('Usage: node fm-dx-console.js --url <fm-dx> [--debug] [--auto-play]');
+    console.log('Usage: node fm-dx-console.js --url <fm-dx> [--debug]');
     process.exit(0);
 }
 
 if (!argv.url) {
-    console.error('Usage: node fm-dx-console.js --url <fm-dx> [--debug] [--auto-play]');
+    console.error('Usage: node fm-dx-console.js --url <fm-dx> [--debug]');
     process.exit(1);
-} else {
-    argUrl = argv.url.toLowerCase().replace("#", "").replace("?", "");
-}
+} else argUrl = argv.url.toLowerCase().replace("#", "").replace("?", "");
 
 function isValidURL(urlString) {
     try {
@@ -129,14 +115,9 @@ function isValidURL(urlString) {
 }
 
 function formatWebSocketURL(url) {
-    if (url.endsWith('/')) {
-        url = url.slice(0, -1);
-    }
-    if (url.startsWith("http://")) {
-        url = url.replace("http://", "ws://");
-    } else if (url.startsWith("https://")) {
-        url = url.replace("https://", "wss://");
-    }
+    if (url.endsWith('/')) url = url.slice(0, -1);
+    if (url.startsWith("http://")) url = url.replace("http://", "ws://");
+    else if (url.startsWith("https://")) url = url.replace("https://", "wss://");
     return url;
 }
 
@@ -155,64 +136,40 @@ function convertToFrequency(num) {
       num === null ||
       num === undefined ||
       isNaN(Number(num.toString().replace(',', '.')))
-    ) {
-        return null;
-    }
+    ) return null;
     num = parseFloat(num.toString().replace(',', '.'));
-    while (num >= 100) {
-        num /= 10;
+    if (num < 28) {
+        // FM Only
+        while (num > 108) num /= 10; // This converts something like "1064" into "106.4". Saves the dot
+        return Math.round(num * 100) / 100; // TEF doesn't have frequency precision for FM (it has khz precision for AM, tens of khz for FM)
     }
-    if (num < 76) {
-        num *= 10;
-    }
-    return Math.round(num * 10) / 10;
+    return num
 }
 
-// -----------------------------
-// Blessed Screen
-// -----------------------------
 const screen = blessed.screen({
     smartCSR: true,
-    mouse: true,
     fullUnicode: true,
     dockBorders: true,
-    style: { bg: 'blue' }
+    style: { bg: 'black' }
 });
-// Hide blinking terminal cursor which otherwise appears in the RDS box
+screen.program.cursorReset();
 screen.program.hideCursor();
 
-/** Render the screen and keep the cursor hidden */
 function renderScreen() {
     screen.render();
     screen.program.hideCursor();
 }
 
-// -----------------------------
-// Throttling Queue
-// -----------------------------
 const commandQueue = [];
 
-/**
- * Enqueues commands instead of sending them immediately.
- * This helps throttle sending to 8 commands/sec
- */
-function enqueueCommand(cmd) {
-    commandQueue.push(cmd);
-}
-
-/** Every 125 ms, send up to one command if ws is open */
 setInterval(() => {
     if (commandQueue.length > 0 && ws && ws.readyState === WebSocket.OPEN) {
         const nextCmd = commandQueue.shift();
         debugLog('Sending command:', nextCmd);
         ws.send(nextCmd);
     }
-}, THROTTLE_MS);
+}, (1/5) * 1000);
 
-// -----------------------------
-// Terminal Size Check
-// If too small, hide UI and show warning
-// -----------------------------
 function checkSizeAndToggleUI() {
     const { cols, rows } = screen;
     const minCols = getMinCols();
@@ -231,13 +188,6 @@ function checkSizeAndToggleUI() {
     renderScreen();
 }
 
-// -----------------------------
-// Helper UI Functions
-// -----------------------------
-/**
- * Generates bottom bar text with left side = variableString,
- * right side = "Press `h` for help"
- */
 function genBottomText(variableString) {
     // Right-justify "Press `h` for help"
     const helpString = "Press `h` for help";
@@ -249,12 +199,10 @@ function genBottomText(variableString) {
             ? variableString.substring(0, maxVariableLength)
             : variableString;
 
-    const paddingLength =
-        totalWidth - truncatedVariableString.length - helpString.length;
+    const paddingLength = totalWidth - truncatedVariableString.length - helpString.length;
 
     return (
-        ' ' +
-        truncatedVariableString +
+        ' ' + truncatedVariableString +
         ' '.repeat(Math.max(0, paddingLength)) +
         helpString
     );
@@ -263,7 +211,7 @@ function genBottomText(variableString) {
 /** Creates the content of the help box */
 function generateHelpContent() {
     const leftCommands = [
-        "'←'  decrease 0.1 MHz",
+        "'←'  decrease 0.1 MHz (9 kHz on AM)",
         "'↓'  decrease 0.01 MHz",
         "'z'  decrease 1 MHz",
         "'r'  refresh",
@@ -274,11 +222,11 @@ function generateHelpContent() {
     ];
 
     const rightCommands = [
-        "'→'  increase 0.1 MHz",
+        "'→'  increase 0.1 MHz (9 kHz on AM)",
         "'↑'  increase 0.01 MHz",
         "'x'  increase 1 MHz",
         "'t'  set frequency",
-        "'C'  send command",
+        "'c'  send command",
         "']'  toggle EQ",
         "'Esc'  quit",
         "'h'  toggle help",
@@ -291,6 +239,19 @@ function generateHelpContent() {
         const leftPadded = leftCmd.padEnd(27);
         helpContent += `  ${leftPadded}  ${rightCmd}\n`;
     }
+
+    const leftCommands2 = [
+        "'M'  pick modulation (FM or AM)",
+        "'D'  select deemphasis (50μs, 75μs, None)",
+        "'Q'  squelch (less than 0 is stereo, 0 off)",
+        "'B'  output mode (Stereo or Mono)",
+        "'Z'  pick antenna",
+    ];
+
+    helpContent += "\n\n  Commands in xrd:\n\n"
+    for (let i = 0; i < leftCommands2.length; i++) {
+        helpContent += `  ${leftCommands2[i]}\n`;
+    }
     return helpContent;
 }
 
@@ -298,7 +259,7 @@ function generateHelpContent() {
  * Pads a string (with optional Blessed color tags)
  * to a certain width with trailing spaces
  */
-function padStringWithSpaces(text, color = 'green', totalLength) {
+function padStringWithSpaces(text, color = 'white', totalLength) {
     const tagRegex = /\{(.*?)\}/g;
     const strippedText = text.replace(tagRegex, '');
     const spacesToAdd = totalLength - strippedText.length;
@@ -307,33 +268,21 @@ function padStringWithSpaces(text, color = 'green', totalLength) {
         ' ' + `{${color}-fg}` + text + `{/${color}-fg}` + ' '.repeat(trailing)
     );
 }
-
-/**
- * Apply grey markup to characters with non-zero error counts
- */
 function processStringWithErrors(str, errors) {
     if (!str) return '';
     const errArr = (errors || '').split(',').map(e => parseInt(e, 10) || 0);
     let out = '';
     for (let i = 0; i < str.length; i++) {
         const ch = str[i];
-        if (errArr[i] > 0) {
-            out += `{grey-fg}${ch}{/grey-fg}`;
-        } else {
-            out += ch;
-        }
+        if (errArr[i] > 0) out += `{red-fg}${ch}{/red-fg}`;
+        else out += ch;
     }
     return out;
 }
 
-/** Strip non-ASCII characters from a string */
-function stripUnicode(str) {
-    return (str || '').replace(/[^\x00-\x7F]/g, '');
-}
-
 /** Returns a label string with bold, colored style */
 function boxLabel(label) {
-    return `{white-fg}{blue-bg}{bold}${label}{/bold}{/blue-bg}{/white-fg}`;
+    return `{white-fg}{black-bg}{bold}${label}{/bold}{/black-bg}{/white-fg}`;
 }
 
 // -----------------------------
@@ -348,7 +297,7 @@ const uiBox = blessed.box({
     width: '100%',
     height: '100%',
     tags: true,
-    style: { bg: 'blue' }
+    style: { bg: 'black' }
 });
 
 // Warning box if the terminal is too small
@@ -361,12 +310,11 @@ const warningBox = blessed.box({
     tags: true,
     border: 'line',
     style: boxStyle,
-    label: '{blue-bg}{white-fg}{bold} Resize Needed {/bold}{/white-fg}{/blue-bg}',
+    label: '{black-bg}{white-fg}{bold} Resize Needed {/bold}{/white-fg}{/black-bg}',
     hidden: true,
     content: ''
 });
 
-// Single top bar with the title text + clock
 const titleBar = blessed.box({
     parent: uiBox,
     top: 0,
@@ -378,12 +326,8 @@ const titleBar = blessed.box({
     content: ''
 });
 
-/**
- * Updates the top bar, placing the version text on the left
- * and the current time (plus trailing space) on the right.
- */
 function updateTitleBar() {
-    const leftText = ` fm-dx-console ${version} by Bkram `;
+    const leftText = ` Kuba's fm-dx-console ${version}`;
     const now = new Date();
     const clockStr = now.toLocaleTimeString([], { hour12: false }) + ' ';
 
@@ -402,24 +346,13 @@ function updateTitleBar() {
     // Truncate left text if necessary to prevent overflow
     let displayLeftText = leftText;
     const maxLeftWidth = Math.floor(totalWidth * 0.6);
-    if (displayLeftText.length > maxLeftWidth) {
-        displayLeftText = displayLeftText.substring(0, maxLeftWidth - 3) + '... ';
-    }
+    if (displayLeftText.length > maxLeftWidth) displayLeftText = displayLeftText.substring(0, maxLeftWidth - 3) + '... ';
 
     titleBar.setContent(displayLeftText + ' '.repeat(spacing) + clockStr);
 }
 
-// Tuner, RDS, Station sections
-// Layout widths for 80x25 terminals
-// Shrink the tuner and station boxes a little so RDS
-// has enough room for ECC and AF data
-// Place Tuner and RDS next to each other so everything fits in 80x25
-// widen tuner and RDS boxes so their content fits properly
-// These widths will be scaled proportionally when the terminal resizes
 let tunerWidth = 22;
 let rdsWidth = 30;
-const TUNER_RATIO = tunerWidth / 80;  // ratios based on original 80 column layout
-const RDS_RATIO = rdsWidth / 80;
 
 function getLayoutMode() {
     const rows = screen.rows;
@@ -460,20 +393,11 @@ function getRowHeight() {
     return Math.max(getTopBoxHeight(), getRdsBoxHeight());
 }
 
-function getRtBoxHeight() {
-    const mode = getLayoutMode();
-    const rows = screen.rows;
-    if (mode === 'compact') return 2;
-    if (mode === 'expanded') return 5;
-    return 3;
-}
-
 function getBottomBoxHeight() {
     const rows = screen.rows;
     const mode = getLayoutMode();
     const rowHeight = getRowHeight();
-    const rtHeight = getRtBoxHeight();
-    const remaining = rows - rowHeight - rtHeight - 3;
+    const remaining = rows - rowHeight - 4 - 3;
     
     if (mode === 'compact') return Math.max(3, Math.floor(remaining * 0.5));
     return Math.max(4, Math.floor(remaining * 0.55));
@@ -561,7 +485,7 @@ const progressBar = blessed.progressbar({
     height: 1,
     tags: true,
     style: {
-        bar: { bg: 'red' }
+        bar: { bg: 'white' }
     },
     filled: 0
 });
@@ -654,16 +578,10 @@ setInterval(() => {
     renderScreen();
 }, 1000);
 
-/**
- * Adjust the progress bar width after a resize
- */
 function updateProgressBarWidth() {
     progressBar.width = signalBox.width - 5;
 }
 
-/**
- * Adjust tuner, RDS, and station box widths and heights based on screen size
- */
 function applyLayout() {
     const total = screen.cols;
     const mode = getLayoutMode();
@@ -671,15 +589,14 @@ function applyLayout() {
     const minTuner = mode === 'compact' ? 14 : 16;
     const minRds = mode === 'compact' ? 20 : 24;
     
-    tunerWidth = Math.max(minTuner, Math.floor(total * TUNER_RATIO));
-    rdsWidth = Math.max(minRds, Math.floor(total * RDS_RATIO));
+    tunerWidth = Math.max(minTuner, Math.floor(total * (tunerWidth / 80)));
+    rdsWidth = Math.max(minRds, Math.floor(total * (rdsWidth / 80)));
     const stationWidth = Math.max(15, total - tunerWidth - rdsWidth);
 
     // Recalculate heights based on current terminal size
     heightInRows = getTopBoxHeight();
     rdsHeight = getRdsBoxHeight();
     rowHeight = getRowHeight();
-    const rtHeight = getRtBoxHeight();
     const bottomBoxHeight = getBottomBoxHeight();
 
     tunerBox.width = tunerWidth;
@@ -693,20 +610,15 @@ function applyLayout() {
 
     // Update RT box position and height
     rtBox.top = rowHeight;
-    rtBox.height = rtHeight;
 
     // Update signal/stats boxes
-    const boxTop = rowHeight + rtHeight + 1;
+    const boxTop = rowHeight + 5;
     signalBox.top = boxTop;
     signalBox.height = bottomBoxHeight;
     statsBox.top = boxTop;
     statsBox.height = bottomBoxHeight;
 }
 
-/**
- * On terminal resize, we re-check if UI is too small,
- * recalc the bottom bar, recalc the title bar, etc.
- */
 const handleResize = debounce(() => {
     // Batch all layout changes first
     updateProgressBarWidth();
@@ -730,9 +642,6 @@ const handleResize = debounce(() => {
 
 screen.on('resize', handleResize);
 
-// -----------------------------
-// UI update functions
-// -----------------------------
 function updateTunerBox(data) {
     if (!tunerBox || !data) return;
     const padLength = 8;
@@ -740,12 +649,12 @@ function updateTunerBox(data) {
     const signalDisplay = isNaN(signalValue) ? 'N/A' : `${signalValue.toFixed(1)} dBf`;
 
     tunerBox.setContent(
-        `${padStringWithSpaces("Freq:", 'green', padLength)}${data.freq} MHz\n` +
-        `${padStringWithSpaces("Signal:", 'green', padLength)}${signalDisplay}\n` +
-        `${padStringWithSpaces("Mode:", 'green', padLength)}${data.st ? "Stereo" : "Mono"}\n` +
-        `${padStringWithSpaces("iMS:", 'green', padLength)}${Number(data.ims) ? "On" : "{grey-fg}Off{/grey-fg}"}\n` +
-        `${padStringWithSpaces("EQ:", 'green', padLength)}${Number(data.eq) ? "On" : "{grey-fg}Off{/grey-fg}"}\n` +
-        `${padStringWithSpaces("ANT:", 'green', padLength)}${getAntLabel(data.ant)}\n`
+        `${padStringWithSpaces("Freq:", 'white', padLength)}${data.freq} MHz\n` +
+        `${padStringWithSpaces("Signal:", 'white', padLength)}${signalDisplay}\n` +
+        `${padStringWithSpaces("Mode:", 'white', padLength)}${data.stForced ? "Mono" : (data.st ? "Stereo" : "Mono")}\n` +
+        `${padStringWithSpaces("iMS:", 'white', padLength)}${Number(data.ims) ? "On" : "{white-fg}Off{/white-fg}"}\n` +
+        `${padStringWithSpaces("EQ:", 'white', padLength)}${Number(data.eq) ? "On" : "{white-fg}Off{/white-fg}"}\n` +
+        `${padStringWithSpaces("ANT:", 'white', padLength)}${getAntLabel(data.ant)}\n`
     );
 }
 
@@ -758,60 +667,50 @@ function updateRdsBox(data) {
     if (useData) {
         if (hasValidRds) lastRdsData = data;
         let msshow;
-        if (useData.ms === 0) {
-            msshow = '{grey-fg}M{/grey-fg}S';
-        } else if (useData.ms === -1) {
-            msshow = '{grey-fg}M{/grey-fg}{grey-fg}S{/grey-fg}';
-        } else {
-            msshow = 'M{grey-fg}S{/grey-fg}';
-        }
+        if (useData.ms === 0) msshow = '{red-fg}M{/red-fg}{green-fg}S{/green-fg}';
+        else if (useData.ms === -1) msshow = 'MS';
+        else msshow = '{green-fg}M{/green-fg}{red-fg}S{/red-fg}';
 
         const psDisplay = processStringWithErrors(useData.ps.trimStart(), useData.ps_errors);
-        const prefix = (txt) => padStringWithSpaces(txt, 'green', padLength);
+        const prefix = (txt) => padStringWithSpaces(txt, 'white', padLength);
         const lines = [];
 
         lines.push(`${prefix('PS:')}${psDisplay}`);
         lines.push(`${prefix('PI:')}${useData.pi}`);
-        lines.push(`${prefix('ECC:')}${useData.ecc || ''}`);
         const countryIso = useData.country_iso;
         const countryName = useData.country_name;
-        const countryValue =
-            countryName || (countryIso && countryIso !== 'UN' ? countryIso : '');
-        lines.push(`${prefix('Country:')}${countryValue}`);
+        const countryValue = countryName || (countryIso && countryIso !== 'UN' ? countryIso : '');
+        lines.push(`${prefix('Country:')}${countryValue} (ECC: ${useData.ecc?.toString(16).toUpperCase() || '?'})`);
         lines.push(
             `${prefix('Flags:')}` +
-            `${useData.tp ? 'TP' : '{grey-fg}TP{/grey-fg}'} ` +
-            `${useData.ta ? 'TA' : '{grey-fg}TA{/grey-fg}'} ` +
+            `${useData.tp ? '{green-fg}TP{/green-fg}' : '{red-fg}TP{/green-fg}'} ` +
+            `${useData.ta ? '{green-fg}TA{/green-fg}' : '{red-fg}TA{/red-fg}'} ` +
             `${msshow}`
         );
         const ptyNum = useData.pty !== undefined ? useData.pty : 0;
-        lines.push(`${prefix('PTY:')}${ptyNum}`);
         const fullPtyText = europe_programmes[ptyNum] || 'None';
         const maxPtyLen = rdsBox.width - 2 - (padLength + 1);
         const truncatedPty =
             fullPtyText.length > maxPtyLen
                 ? fullPtyText.slice(0, maxPtyLen - 1) + '…'
                 : fullPtyText;
-        lines.push(`${prefix('PTY txt:')}${truncatedPty}`);
+        lines.push(`${prefix('PTY:')}${ptyNum} (${truncatedPty})`);
         if (useData.dynamic_pty !== undefined || useData.artificial_head !== undefined || useData.compressed !== undefined) {
             lines.push(`${prefix('DI:')}DP:${useData.dynamic_pty ? 'On' : 'Off'} AH:${useData.artificial_head ? 'On' : 'Off'} C:${useData.compressed ? 'On' : 'Off'} Stereo:${useData.st ? 'Yes' : 'No'}`);
         }
-        if (Array.isArray(useData.af) && useData.af.length) {
-            lines.push(`${prefix('AF:')}Yes`);
-        } else {
-            lines.push(`${prefix('AF:')}None`);
-        }
+        if (Array.isArray(useData.af) && useData.af.length) lines.push(`${prefix('AF:')}Yes`);
+        else lines.push(`${prefix('AF:')}None`);
 
         rdsBox.setContent(lines.join('\n'));
         renderScreen();
     } else {
-        const prefix = (txt) => padStringWithSpaces(txt, 'green', padLength);
+        const prefix = (txt) => padStringWithSpaces(txt, 'white', padLength);
         const placeholders = [
             `${prefix('PS:')}`,
             `${prefix('PI:')}`,
             `${prefix('ECC:')}`,
             `${prefix('Country:')}`,
-            `${prefix('Flags:')}{grey-fg}TP{/grey-fg} {grey-fg}TA{/grey-fg} {grey-fg}M{/grey-fg}{grey-fg}S{/grey-fg}`,
+            `${prefix('Flags:')}{white-fg}TP{/white-fg} {white-fg}TA{/white-fg} {white-fg}M{/white-fg}{white-fg}S{/white-fg}`,
             `${prefix('PTY:')}`,
             `${prefix('PTY txt:')}`,
             `${prefix('DI:')}`,
@@ -846,21 +745,23 @@ function updateStationBox(txInfo) {
         const country = locParts.length > 1 ? locParts.slice(1).join(',').trim() : (txInfo.itu || '');
 
         stationBox.setContent(
-            `${padStringWithSpaces("Name:", 'green', padLength)}${txInfo.tx}\n` +
-            `${padStringWithSpaces("Location:", 'green', padLength)}${location}\n` +
-            `${padStringWithSpaces("Country:", 'green', padLength)}${country}\n` +
-            `${padStringWithSpaces("Distance:", 'green', padLength)}${txInfo.dist + " km"}\n` +
-            `${padStringWithSpaces("Power:", 'green', padLength)}${txInfo.erp + " kW " + "[" + txInfo.pol + "]"}\n` +
-            `${padStringWithSpaces("Azimuth:", 'green', padLength)}${txInfo.azi + "°"}`
+            `${padStringWithSpaces("Name:", 'white', padLength)}${txInfo.tx}\n` +
+            `${padStringWithSpaces("Location:", 'white', padLength)}${location}\n` +
+            `${padStringWithSpaces("Country:", 'white', padLength)}${country}\n` +
+            `${padStringWithSpaces("Distance:", 'white', padLength)}${txInfo.dist + " km"}\n` +
+            `${padStringWithSpaces("Power:", 'white', padLength)}${txInfo.erp + " kW " + "[" + txInfo.pol + "]"}\n` +
+            `${padStringWithSpaces("Azimuth:", 'white', padLength)}${txInfo.azi + "°"}\n` +
+            `${padStringWithSpaces("InfoInsert:", 'white', padLength)}${txInfo.srcPlugin}`
         );
     } else {
         stationBox.setContent(
-            `${padStringWithSpaces('Name:', 'green', padLength)}\n` +
-            `${padStringWithSpaces('Location:', 'green', padLength)}\n` +
-            `${padStringWithSpaces('Country:', 'green', padLength)}\n` +
-            `${padStringWithSpaces('Distance:', 'green', padLength)}\n` +
-            `${padStringWithSpaces('Power:', 'green', padLength)}\n` +
-            `${padStringWithSpaces('Azimuth:', 'green', padLength)}`
+            `${padStringWithSpaces('Name:', 'white', padLength)}\n` +
+            `${padStringWithSpaces('Location:', 'white', padLength)}\n` +
+            `${padStringWithSpaces('Country:', 'white', padLength)}\n` +
+            `${padStringWithSpaces('Distance:', 'white', padLength)}\n` +
+            `${padStringWithSpaces('Power:', 'white', padLength)}\n` +
+            `${padStringWithSpaces('Azimuth:', 'white', padLength)}\n` +
+            `${padStringWithSpaces('InfoInsert:', 'white', padLength)}`
         );
     }
 }
@@ -874,17 +775,15 @@ function updateStatsBox(data) {
     
     // Show server info when terminal is large enough (normal or expanded mode)
     if (mode !== 'compact' && tunerName) {
-        content += `${padStringWithSpaces('Server:', 'green', padLength)}${stripUnicode(tunerName)}\n`;
-        if (mode === 'expanded' && tunerDesc) {
-            content += `${padStringWithSpaces('Desc:', 'green', padLength)}${stripUnicode(tunerDesc)}\n`;
-        }
+        content += `${padStringWithSpaces('Server:', 'white', padLength)}${tunerName}\n`;
+        if (mode === 'expanded' && tunerDesc) content += `${padStringWithSpaces('Desc:', 'white', padLength)}${tunerDesc}\n`;
         content += '\n';
     }
     
     content += 
-        `${padStringWithSpaces('Server users:', 'green', padLength)}${data.users}\n` +
-        `${padStringWithSpaces('Server ping:', 'green', padLength)}${pingTime !== null ? pingTime + ' ms' : ''}\n` +
-        `${padStringWithSpaces('Local audio:', 'green', padLength)}${audioPlaying ? 'Playing' : 'Stopped'}`;
+        `${padStringWithSpaces('Server users:', 'white', padLength)}${data.users}\n` +
+        `${padStringWithSpaces('Server ping:', 'white', padLength)}${pingTime !== null ? pingTime + ' ms' : ''}\n` +
+        `${padStringWithSpaces('Local audio:', 'white', padLength)}${audioPlaying ? 'Playing' : 'Stopped'}`;
     
     statsBox.setContent(content);
 }
@@ -911,12 +810,8 @@ function updateServerBox() {
         serverBox.setContent('');
         return;
     }
-    const name = stripUnicode(tunerName);
-    const desc = stripUnicode(tunerDesc);
-    const content = [` ${name}`];
-    if (desc) {
-        content.push('', desc);
-    }
+    const content = [` ${tunerName}`];
+    if (tunerDesc) content.push('', tunerDesc);
     serverBox.setContent(content.join('\n'));
 }
 
@@ -927,7 +822,7 @@ function updateRdsAdvancedBox() {
     const stableFlags = d.stableFlags;
     const lines = [];
     const pad = 12;
-    const lbl = (text) => padStringWithSpaces(text, 'green', pad);
+    const lbl = (text) => padStringWithSpaces(text, 'white', pad);
 
     // Header
     lines.push(`${lbl('PI:')}${d.pi}   ${lbl('PTY:')}${d.ptyName} [${d.pty}]`);
@@ -983,7 +878,7 @@ function updateRdsAdvancedBox() {
 
     // Features
     const features = [];
-    if (d.hasRtPlus) features.push('RDS+');
+    if (d.hasRtPlus) features.push('RT+');
     if (d.hasTmc) features.push('TMC');
     if (d.hasEon) features.push('EON');
     if (d.odaList.length > 0) features.push('ODA');
@@ -1007,7 +902,7 @@ function updateRdsAdvancedBox() {
     if (rows.length > 0) {
         lines.push(`${lbl('Groups')}${rows[0]}`);
         for (let i = 1; i < rows.length; i++) {
-            lines.push(`${padStringWithSpaces('', 'green', pad)}${rows[i]}`);
+            lines.push(`${padStringWithSpaces('', 'white', pad)}${rows[i]}`);
         }
     }
 
@@ -1029,14 +924,9 @@ function updateRdsAdvancedBox() {
     rdsBoxAdvanced.setContent(lines.join('\n'));
 }
 
-// -----------------------------
-// Audio (worker)
-// -----------------------------
 function initAudioWorker() {
     if (audioWorker) return;
-    audioWorker = new Worker('./audio-worker.js', {
-        workerData: { url: websocketAudio, userAgent: userAgent }
-    });
+    audioWorker = new Worker('./audio-worker.js', {workerData: { url: websocketAudio, userAgent: userAgent }});
     audioWorker.on('error', (err) => debugLog('Audio worker error: ' + err.message));
     audioWorker.on('exit', (code) => debugLog('Audio worker exit: ' + code));
 }
@@ -1052,9 +942,6 @@ function stopAudio() {
     audioPlaying = false;
 }
 
-// -----------------------------
-// Tuner Info + Ping
-// -----------------------------
 async function tunerInfo() {
     try {
         const result = await getTunerInfo(argUrl);
@@ -1087,22 +974,17 @@ async function doPing() {
     }
 }
 doPing();
-setInterval(doPing, 5000);
+setInterval(doPing, 3000);
 
-// -----------------------------
-// WebSocket Setup
-// -----------------------------
 const wsOptions = userAgent ? { headers: { 'User-Agent': `${userAgent} (control)` } } : {};
 const ws = new WebSocket(websocketData, wsOptions);
 
 ws.on('open', () => {
     debugLog('WebSocket connection established');
-    if (argAutoPlay) {
-        startAudio();
-        audioPlaying = true;
-        updateStatsBox(jsonData || {});
-        renderScreen();
-    }
+    startAudio();
+    audioPlaying = true;
+    updateStatsBox(jsonData || {});
+    renderScreen();
 });
 
 ws.on('message', (data) => {
@@ -1129,10 +1011,6 @@ ws.on('message', (data) => {
 ws.on('close', () => {
     debugLog('WebSocket connection closed');
 });
-
-// -----------------------------
-// Advanced RDS WebSocket (Worker Thread)
-// -----------------------------
 
 function initRdsWorker() {
     rdsWorker = new Worker('./rds-worker.js');
@@ -1226,51 +1104,51 @@ function connectRdsWebSocket() {
 
 connectRdsWebSocket();
 
-// -----------------------------
-// Key Bindings
-// -----------------------------
 screen.on('keypress', async (ch, key) => {
     if (key.full === 'left') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000) - 100}`);
+            let freq = jsonData.freq * 1000
+            if(freq > 27000) commandQueue.push(`T${freq - 100}`);
+            else commandQueue.push(`T${freq - 9}`);
             resetRds();
         }
     } else if (key.full === 'right') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000) + 100}`);
+            let freq = jsonData.freq * 1000
+            if(freq > 27000) commandQueue.push(`T${freq + 100}`);
+            else commandQueue.push(`T${freq + 9}`);
             resetRds();
         }
     } else if (key.full === 'up') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000) + 10}`);
+            commandQueue.push(`T${(jsonData.freq * 1000) + 10}`);
             resetRds();
         }
     } else if (key.full === 'down') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000) - 10}`);
+            commandQueue.push(`T${(jsonData.freq * 1000) - 10}`);
             resetRds();
         }
     } else if (key.full === 'x') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000) + 1000}`);
+            commandQueue.push(`T${(jsonData.freq * 1000) + 1000}`);
             resetRds();
         }
     } else if (key.full === 'z') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000) - 1000}`);
+            commandQueue.push(`T${(jsonData.freq * 1000) - 1000}`);
             resetRds();
         }
     } else if (key.full.toLowerCase() === 'r') {
         if (jsonData && jsonData.freq) {
-            enqueueCommand(`T${(jsonData.freq * 1000)}`);
+            commandQueue.push(`T${(jsonData.freq * 1000)}`);
             resetRds();
         }
     } else if (key.full.toLowerCase() === 'a') {
         // Toggle advanced RDS window
         rdsBoxAdvanced.hidden = !rdsBoxAdvanced.hidden;
-        if (!rdsBoxAdvanced.hidden) {
-            updateRdsAdvancedBox();
-        } else {
+        if (!rdsBoxAdvanced.hidden) updateRdsAdvancedBox();
+        else {
             rdsBoxAdvanced.setContent('');
             screen.realloc();
         }
@@ -1293,17 +1171,15 @@ screen.on('keypress', async (ch, key) => {
             if (!err) {
                 const newFreq = parseFloat(convertToFrequency(value)) * 1000;
                 if (!isNaN(newFreq)) {
-                    enqueueCommand(`T${newFreq}`);
+                    commandQueue.push(`T${newFreq}`);
                     resetRds();
-                } else {
-                    debugLog('Invalid frequency input.');
-                }
+                } else debugLog('Invalid frequency input.');
             }
             dialog.destroy();
             screen.restoreFocus();
             renderScreen();
         });
-    } else if (key.full === 'C') {
+    } else if (key.full === 'c') {
         // Direct command input
         screen.saveFocus();
         const dialog = blessed.prompt({
@@ -1318,9 +1194,7 @@ screen.on('keypress', async (ch, key) => {
             tags: true
         });
         dialog.input('\n  Enter command', '', (err, value) => {
-            if (!err && value) {
-                enqueueCommand(value.trim());
-            }
+            if (!err && value) commandQueue.push(value.trim());
             dialog.destroy();
             screen.restoreFocus();
             renderScreen();
@@ -1344,18 +1218,12 @@ screen.on('keypress', async (ch, key) => {
         }
     } else if (key.full === '[') {
         // Toggle iMS
-        if (jsonData && jsonData.ims == 1) {
-            enqueueCommand(`G${jsonData.eq}0`);
-        } else if (jsonData) {
-            enqueueCommand(`G${jsonData.eq}1`);
-        }
+        if (jsonData && jsonData.ims == 1) commandQueue.push(`G${jsonData.eq}0`);
+        else if (jsonData) commandQueue.push(`G${jsonData.eq}1`);
     } else if (key.full === ']') {
         // Toggle EQ
-        if (jsonData && jsonData.eq == 1) {
-            enqueueCommand(`G0${jsonData.ims}`);
-        } else if (jsonData) {
-            enqueueCommand(`G1${jsonData.ims}`);
-        }
+        if (jsonData && jsonData.eq == 1) commandQueue.push(`G0${jsonData.ims}`);
+        else if (jsonData) commandQueue.push(`G1${jsonData.ims}`);
     } else if (key.full === 'y') {
         // Toggle antennas in a 0-based cycle.
         // Update jsonData locally so rapid toggling works before the server responds.
@@ -1363,7 +1231,7 @@ screen.on('keypress', async (ch, key) => {
             const current = parseInt(jsonData.ant, 10) || 0;
             const count = Math.max(getAntNames().length, 1);
             const newAnt = count > 0 ? (current + 1) % count : 0;
-            enqueueCommand(`Z${newAnt}`);
+            commandQueue.push(`Z${newAnt}`);
             jsonData.ant = newAnt;
             updateTunerBox(jsonData);
             renderScreen();
@@ -1379,28 +1247,12 @@ screen.on('keypress', async (ch, key) => {
             screen.realloc();
         }
         renderScreen();
-    } else if (key.full.toLowerCase() === 'r') {
-        // Toggle advanced RDS window
-        rdsBoxAdvanced.hidden = !rdsBoxAdvanced.hidden;
-        if (!rdsBoxAdvanced.hidden) {
-            updateRdsAdvancedBox();
-        } else {
-            rdsBoxAdvanced.setContent('');
-            screen.realloc();
-        }
-        renderScreen();
-    } else if (key.full === 'escape' || key.full === 'C-c') {
-        process.exit(0);
-    } else {
-        debugLog(key.full);
-    }
+    } else if (key.full === 'escape' || key.full === 'C-c') process.exit(0);
+    else debugLog(key.full);
 });
 
-// -----------------------------
-// Final Initialization
-// -----------------------------
 checkSizeAndToggleUI();
 applyLayout();
 updateProgressBarWidth();
-updateTitleBar();     // Initial top bar update
-updateServerBox();    // Fill server info if tuner info is already loaded
+updateTitleBar();
+updateServerBox();

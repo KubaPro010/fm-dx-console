@@ -589,8 +589,8 @@ function applyLayout() {
     const minTuner = mode === 'compact' ? 14 : 16;
     const minRds = mode === 'compact' ? 20 : 24;
     
-    tunerWidth = Math.max(minTuner, Math.floor(total * (tunerWidth / 80)));
-    rdsWidth = Math.max(minRds, Math.floor(total * (rdsWidth / 80)));
+    tunerWidth = Math.max(minTuner, Math.floor(total * (22 / 80)));
+    rdsWidth = Math.max(minRds, Math.floor(total * (30 / 80)));
     const stationWidth = Math.max(15, total - tunerWidth - rdsWidth);
 
     // Recalculate heights based on current terminal size
